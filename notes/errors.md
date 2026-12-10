@@ -75,3 +75,11 @@ Still open, and it changes how the demo reports.
 - Mapillary: `Invalid OAuth 2.0 Access Token`. The API needs a token from a developer account, so I decided not to go that way for now.
 
 Since there's no GPS and I don't want to make up a driving speed, the survey script got a `--no-gps` mode that segments by video time (10 s and 60 s) instead of distance. Same CSV columns, the distance ones are just empty.
+
+## 2026-12-10 - first survey run: zero detections, and lap auto-installed
+
+Ran survey.py end to end on the East-West clip with the epoch-1 checkpoint. It worked, but found 0 boxes. The same checkpoint also gave 0 boxes at conf 0.25 on 40 RDD India test images, so it isn't (only) the Nigerian footage. After one epoch YOLO26's class scores are all still low, and a fixed 0.25 cut-off throws everything away. At conf 0.05 it did start firing on the cracked East-West road.
+
+Fix: evaluate.py now picks the confidence threshold where mean F1 over the four classes peaks on the val split, saves it as `survey_conf` in notes/eval_test.json, and survey.py uses that by default. It's chosen on val, not test, so the test mAP stays clean.
+
+Also, the first `model.track()` call made Ultralytics auto-install `lap` (needed by the ByteTrack matcher) mid-run and print "Restart runtime". The run still finished fine. Added `lap` to requirements.txt so it's installed up front.

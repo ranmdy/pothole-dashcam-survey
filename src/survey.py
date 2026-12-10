@@ -11,6 +11,7 @@
 #   worst_frames/       the highest-severity frames as jpgs
 
 import argparse
+import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -90,6 +91,9 @@ def run_detection(args, track, out_dir):
     frames["lat"], frames["lon"] = track.latlon_at_time(frames["time_s"])
     if len(dets):
         dets = dets.merge(frames[["frame", "chainage_m", "lat", "lon"]], on="frame", how="left")
+    else:
+        # keep the same columns so nothing downstream trips on an empty file
+        dets = dets.assign(chainage_m=[], lat=[], lon=[])
     return frames, dets
 
 
@@ -171,7 +175,8 @@ def main():
     ap.add_argument("--gps-offset-s", type=float, default=0.0,
                     help="added to video time before looking up the GPS track")
     ap.add_argument("--sample-fps", type=float, default=10.0)
-    ap.add_argument("--conf", type=float, default=0.25)
+    ap.add_argument("--conf", type=float, default=None,
+                    help="default: survey_conf from notes/eval_test.json (best F1 on val), else 0.25")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--road-top", type=float, default=0.45)
     ap.add_argument("--min-hits", type=int, default=2)
@@ -180,6 +185,11 @@ def main():
     ap.add_argument("--n-worst", type=int, default=12)
     ap.add_argument("--out", type=Path, default=Path("outputs"))
     args = ap.parse_args()
+
+    if args.conf is None:
+        eval_file = Path(__file__).resolve().parent.parent / "notes" / "eval_test.json"
+        args.conf = json.loads(eval_file.read_text())["survey_conf"] if eval_file.exists() else 0.25
+    print("confidence threshold:", args.conf)
 
     track = load_track(args.video, gpx=args.gpx, nmea=args.nmea, csv=args.track_csv,
                        assumed_speed_kmh=args.assume_speed_kmh, time_offset_s=args.gps_offset_s,
