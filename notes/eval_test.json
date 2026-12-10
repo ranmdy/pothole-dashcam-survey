@@ -1,0 +1,67 @@
+{
+  "weights": "runs/rdd_yolo26n/weights/best.pt",
+  "split": "test",
+  "imgsz": 640,
+  "mAP50": 0.5665,
+  "mAP50_95": 0.2737,
+  "survey_conf": 0.206,
+  "survey_conf_chosen_on": "val, max mean F1",
+  "precision_at_survey_conf": 0.5861,
+  "recall_at_survey_conf": 0.535,
+  "f1_at_survey_conf": 0.5569,
+  "val_mAP50": 0.5857,
+  "val_mAP50_95": 0.2904,
+  "per_class": {
+    "longitudinal_crack": {
+      "mAP50": 0.635,
+      "mAP50_95": 0.3393,
+      "precision_at_survey_conf": 0.5898,
+      "recall_at_survey_conf": 0.6269
+    },
+    "transverse_crack": {
+      "mAP50": 0.5359,
+      "mAP50_95": 0.2369,
+      "precision_at_survey_conf": 0.5435,
+      "recall_at_survey_conf": 0.5103
+    },
+    "alligator_crack": {
+      "mAP50": 0.6956,
+      "mAP50_95": 0.3616,
+      "precision_at_survey_conf": 0.6953,
+      "recall_at_survey_conf": 0.635
+    },
+    "pothole": {
+      "mAP50": 0.3995,
+      "mAP50_95": 0.1571,
+      "precision_at_survey_conf": 0.5158,
+      "recall_at_survey_conf": 0.368
+    }
+  },
+  "by_country": {
+    "China_MotorBike": {
+      "images": 197,
+      "mAP50": 0.7704,
+      "mAP50_95": 0.421
+    },
+    "Czech": {
+      "images": 282,
+      "mAP50": 0.323,
+      "mAP50_95": 0.133
+    },
+    "India": {
+      "images": 770,
+      "mAP50": 0.3085,
+      "mAP50_95": 0.1316
+    },
+    "Japan": {
+      "images": 1050,
+      "mAP50": 0.5345,
+      "mAP50_95": 0.2417
+    },
+    "United_States": {
+      "images": 480,
+      "mAP50": 0.5818,
+      "mAP50_95": 0.3009
+    }
+  }
+}

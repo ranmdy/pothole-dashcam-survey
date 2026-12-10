@@ -16,6 +16,7 @@ src/severity.py      the severity index and condition bands
 tests/               sanity checks for GPS, severity and segment logic
 notes/errors.md      every problem I hit along the way and what I did about it
 notes/eval_test.json test-set numbers from the last evaluation
+notes/figures/       training curves, test PR curve and confusion matrix, example frames
 outputs/             survey results for the sample videos (CSVs and a few frames)
 ```
 
@@ -120,6 +121,18 @@ uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python src/survey.py --video data/video/drive.mp4 --weights runs/rdd_yolo26n/weights/best.pt --save-video
 ```
 
+The two sample runs in `outputs/` were made with:
+
+```bash
+.venv/bin/python src/survey.py --video data/video/enugu_nsukka_expressway.ogg --no-gps --start-s 110 --end-s 415 --save-video
+```
+
+```bash
+.venv/bin/python src/survey.py --video data/video/eastwest_rivers_damage.webm --no-gps --save-video
+```
+
+`.ogg` input gets converted to mp4 with ffmpeg first, because OpenCV can't read Theora properly (see notes/errors.md).
+
 ```bash
 .venv/bin/python -m pytest tests -q
 ```
@@ -199,7 +212,47 @@ One row per segment. This is the file the dashboard (project 11) should read. Th
 
 ## Results
 
-(filled in once training finishes)
+### Detector on the RDD2022 held-out test split
+
+10 epochs took 2.9 h. Val mAP50 was still going up at epoch 10 (0.25, 0.30, 0.36 ... 0.56, 0.57), so the model is undertrained and more epochs would help. Curves are in `notes/figures/training_curves.png`.
+
+Test split, 2,779 images that weren't used for training or for picking the checkpoint or the threshold. Raw numbers are in `notes/eval_test.json`.
+
+| class | test mAP50 | test mAP50-95 | precision @ 0.206 | recall @ 0.206 |
+|---|---|---|---|---|
+| longitudinal_crack | 0.635 | 0.339 | 0.590 | 0.627 |
+| transverse_crack | 0.536 | 0.237 | 0.544 | 0.510 |
+| alligator_crack | 0.696 | 0.362 | 0.695 | 0.635 |
+| pothole | 0.400 | 0.157 | 0.516 | 0.368 |
+| all | 0.567 | 0.274 | 0.586 | 0.535 |
+
+The 0.206 is the confidence threshold the survey uses. I picked it on the val split, where mean F1 over the four classes is highest (F1 on test at that threshold is 0.557). Evaluation uses NMS IoU 0.6, which is why val mAP50 here (0.586) is a bit higher than the 0.570 Ultralytics printed at the end of training with its default 0.7.
+
+Potholes are the weakest class, which is a bit unfortunate given they matter most. At the survey threshold the model finds only about 37% of labelled potholes. Many RDD pothole labels are small and far down the road, and potholes are the rarest class in training (4,773 boxes against 12,808 longitudinal cracks). In the confusion matrix (`notes/figures/test_confusion_matrix.png`) the four classes are rarely mixed up with each other. The errors are nearly all against background: missed damage, or damage-like marks boxed on clean road.
+
+Split by country, the spread is big:
+
+| country | test images | mAP50 | mAP50-95 |
+|---|---|---|---|
+| China (motorbike) | 197 | 0.770 | 0.421 |
+| United States | 480 | 0.582 | 0.301 |
+| Japan | 1,050 | 0.535 | 0.242 |
+| Czech | 282 | 0.323 | 0.133 |
+| India | 770 | 0.309 | 0.132 |
+
+India is the closest thing in RDD to Nigerian roads, and it's the worst. That's the part of this result I'd take most seriously. A model that does 0.31 on Indian roads shouldn't be trusted to give clean numbers on a Lagos or Enugu road without some local labels. You can rerun this with `src/evaluate.py --by-country`.
+
+For context, published RDD2022/CRDDC results are usually reported as F1 on the hidden challenge test set, not mAP on a self-made split, so I'm not putting my numbers next to theirs.
+
+### Nigerian footage
+
+Both Commons clips were run with the final model at the 0.206 threshold, 10 frames a second, no GPS (so segments are by video time). The CSVs and worst frames are in `outputs/`. Four of the frames are in `notes/figures/nigeria_examples.jpg`.
+
+East-West road, Rivers State (handheld, 18 s, badly broken pavement): 14 boxes, 3 tracked defects, one longitudinal, one transverse and one alligator crack. The detections it makes look right. It picks up a real longitudinal crack at 0.74 confidence, and it boxes the most broken stretch (around 10.7 s) as alligator cracking, which takes that frame's severity to 62.5. But it misses most of the cracking you can see with your eye. The segment table puts the first 10 s at severity 0.2 ("good") and the second at 2.9 ("fair"), and nobody who watched the clip would call that road fair. This is partly the camera, since handheld footage at walking height looks nothing like a windscreen view, and partly the domain gap.
+
+Enugu Expressway to UNN Nsukka (driving, 110-415 s of the clip, 3,737 frames): 15 boxes, 1 tracked defect. That one "pothole" (around 346.7 s) is a false positive on the kerb and grass verge at a bend, and the other low-confidence pothole boxes are edge marks and patches. The roads in this stretch, mostly inside the UNN campus, look in fair shape to me, so a near-empty result is roughly right. Still, every defect the pipeline reported on this clip is a false alarm.
+
+So the pipeline works end to end on Nigerian video, but the detector isn't good enough on Nigerian roads yet for the severity numbers to mean much. The obvious next step is to label a few hundred frames from real Nigerian dashcam drives and fine-tune on them.
 
 ## Limitations
 

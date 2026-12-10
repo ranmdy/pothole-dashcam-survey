@@ -1,0 +1,3 @@
+segment_id,segment_by,segment_size,start_s,end_s,start_m,end_m,start_lat,start_lon,end_lat,end_lon,frames,severity_mean,severity_p90,n_longitudinal_crack,n_transverse_crack,n_alligator_crack,n_pothole,n_total,defects_per_km,condition,location_source
+0,time,10,0.0,9.903,,,,,,,98,0.219,0.0,1,1,0,0,2,,good,none
+1,time,10,10.005,18.377,,,,,,,83,2.865,0.0,0,0,1,0,1,,fair,none

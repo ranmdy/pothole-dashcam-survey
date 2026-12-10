@@ -9,6 +9,7 @@
 
 import argparse
 import json
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +31,7 @@ def main():
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--out", default="notes/eval_test.json")
+    ap.add_argument("--by-country", action="store_true", help="also mAP per RDD country on the test split")
     args = ap.parse_args()
 
     model = YOLO(args.weights)
@@ -68,8 +70,36 @@ def main():
         "val_mAP50_95": round(float(v.box.map), 4),
         "per_class": per_class,
     }
+    if args.by_country:
+        summary["by_country"] = by_country(model, args, common)
     Path(args.out).write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
+
+
+def by_country(model, args, common):
+    # test split cut up by the country prefix in the file names, via symlinks
+    data_root = Path(args.data).resolve().parent
+    test_imgs = sorted((data_root / "test" / "images").glob("*.jpg"))
+    countries = sorted({p.stem.rsplit("_", 1)[0] for p in test_imgs})
+    out = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for country in countries:
+            root = Path(tmp) / country
+            (root / "images").mkdir(parents=True)
+            (root / "labels").mkdir()
+            for img in test_imgs:
+                if img.stem.rsplit("_", 1)[0] != country:
+                    continue
+                (root / "images" / img.name).symlink_to(img)
+                (root / "labels" / (img.stem + ".txt")).symlink_to(data_root / "test" / "labels" / (img.stem + ".txt"))
+            yaml = root / "d.yaml"
+            yaml.write_text(f"path: {root}\ntrain: images\nval: images\nnames:\n"
+                            + "".join(f"  {i}: {n}\n" for i, n in model.names.items()))
+            m = model.val(**{**common, "data": str(yaml), "plots": False, "name": "country_eval"})
+            out[country] = {"images": len(list((root / "images").iterdir())),
+                            "mAP50": round(float(m.box.map50), 4), "mAP50_95": round(float(m.box.map), 4)}
+            print(country, out[country])
+    return out
 
 
 if __name__ == "__main__":

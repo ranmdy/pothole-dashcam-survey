@@ -91,3 +91,17 @@ The trimmed Enugu run crashed with `KeyError: 'time_s'` after processing nothing
 Fix: survey.py now converts `.ogg`/`.ogv` input to H.264 mp4 once with the system ffmpeg before reading, and stops with a readable message if no frames come out at all. Side note: the converted file reports 24.5 fps and 10,570 frames instead of 25 fps and 10,787, but the duration matches (431.4 s vs 431.5 s), and all times in the output are frame / fps from the file that was actually read, so they're consistent.
 
 While at it I replaced `model.track(source=video, vid_stride=...)` with my own frame loop so I can trim with `--start-s/--end-s`. The Enugu clip has a presenter intro until ~110 s and credits after ~415 s.
+
+## 2026-12-10 - val mAP didn't match between training and evaluate.py
+
+End of training printed val mAP50 0.570, then evaluate.py gave 0.586 on the same val split with the same best.pt. I thought something had leaked at first. It's just the NMS IoU: Ultralytics validates during training with iou=0.7, and I run evaluate.py with iou=0.6. Kept 0.6 and wrote it down in the README so the two numbers don't confuse anyone.
+
+## 2026-12-10 - results that look wrong (or at least weak) on Nigerian footage
+
+Not a bug, but worth logging because it's the main finding.
+
+- Per-country test mAP50 runs from 0.77 (China motorbike) down to 0.31 (India). India is the country most like Nigerian roads and it's the worst.
+- East-West road clip: 3 tracked defects on a road that's visibly broken almost everywhere. What it does find looks right, but it misses most of the cracking, and the 10 s segment table calls it "good" then "fair".
+- Enugu clip: the only tracked defect is a false positive (kerb and grass at a bend, ~346.7 s), and the other low-confidence pothole boxes are edge marks.
+
+Still open. The fix is local training data: label a few hundred frames of real Nigerian dashcam footage and fine-tune again. Also worth trying more epochs (val mAP was still rising at epoch 10) and a larger model than nano.
