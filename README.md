@@ -222,3 +222,7 @@ One row per segment. This is the file the dashboard (project 11) should read. Th
 - Nienaber, S., Booysen, M. J., Kroon, R. S. (2015). Detecting potholes using simple image processing techniques and real-world footage. Southern African Transport Conference (SATC) 2015.
 
 Video credits are in the table above. Both clips are CC BY-SA 4.0, so any frames I publish from them in `outputs/` are under the same licence.
+
+## Licence
+
+The code is MIT, see LICENSE. That only covers what I wrote. The datasets and videos I credit above keep their own licences: RDD2022 images are CC BY-SA 4.0 per the dataset's GitHub, and the Wikimedia Commons clips are CC BY-SA 4.0 by their authors. The YOLO26 weights come from Ultralytics under their own licence (AGPL-3.0 unless you have an Ultralytics enterprise licence).
