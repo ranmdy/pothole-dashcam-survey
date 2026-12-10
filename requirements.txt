@@ -1,0 +1,4 @@
+ultralytics==8.4.231
+opencv-python
+pandas
+numpy

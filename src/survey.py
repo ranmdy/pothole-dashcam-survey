@@ -1,0 +1,187 @@
+# Video in, per-segment CSVs out.
+#
+#   python src/survey.py --video data/video/drive.mp4 --weights runs/rdd_yolo26n/weights/best.pt
+#
+# Outputs go to outputs/<video name>/:
+#   detections.csv      one row per box per processed frame
+#   frames.csv          one row per processed frame (time, chainage, severity)
+#   segments_100m.csv   per 100 m
+#   segments_1km.csv    per 1 km
+#   annotated.mp4       boxes drawn on the processed frames (--save-video)
+#   worst_frames/       the highest-severity frames as jpgs
+
+import argparse
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+from ultralytics import YOLO
+
+from gps import load_track
+from severity import CLASS_NAMES, condition, frame_severity
+
+
+def run_detection(args, track, out_dir):
+    cap = cv2.VideoCapture(str(args.video))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+    stride = max(1, round(fps / args.sample_fps))
+    print(f"{args.video}: {n_frames} frames at {fps:.2f} fps, {w}x{h}, processing every {stride} frame(s)")
+
+    model = YOLO(args.weights)
+    writer = None
+    if args.save_video:
+        scale = min(1.0, 960 / w)
+        vw, vh = int(w * scale) // 2 * 2, int(h * scale) // 2 * 2
+        writer = cv2.VideoWriter(str(out_dir / "annotated.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps / stride, (vw, vh))
+
+    det_rows, frame_rows = [], []
+    worst = []  # (si, frame_idx, image) kept small
+    results = model.track(source=str(args.video), stream=True, vid_stride=stride, conf=args.conf,
+                          imgsz=args.imgsz, device=args.device, tracker="bytetrack.yaml",
+                          persist=True, verbose=False)
+    for i, r in enumerate(results):
+        frame_idx = i * stride
+        t = frame_idx / fps
+        boxes = r.boxes
+        xyxy = boxes.xyxy.cpu().numpy() if len(boxes) else np.zeros((0, 4))
+        cls = boxes.cls.cpu().numpy().astype(int) if len(boxes) else np.zeros(0, int)
+        conf = boxes.conf.cpu().numpy() if len(boxes) else np.zeros(0)
+        ids = boxes.id.cpu().numpy().astype(int) if boxes.id is not None else np.full(len(boxes), -1)
+
+        si, area = frame_severity(xyxy, cls, w, h, road_top=args.road_top)
+        frame_rows.append({"frame": frame_idx, "time_s": round(t, 3), "severity": si,
+                           **{f"area_{k}": v for k, v in area.items()}})
+        for b, c, p, tid in zip(xyxy, cls, conf, ids):
+            det_rows.append({"frame": frame_idx, "time_s": round(t, 3), "track_id": int(tid),
+                             "class": CLASS_NAMES[c], "conf": round(float(p), 3),
+                             "x1": round(b[0], 1), "y1": round(b[1], 1), "x2": round(b[2], 1), "y2": round(b[3], 1),
+                             "box_area_px": float((b[2] - b[0]) * (b[3] - b[1]))})
+
+        if writer is not None or si > 0:
+            img = r.plot(line_width=2, font_size=12)
+            cv2.line(img, (0, int(args.road_top * h)), (w, int(args.road_top * h)), (255, 255, 0), 1)
+            cv2.putText(img, f"t={t:6.1f}s  SI={si:5.1f}", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+            if writer is not None:
+                writer.write(cv2.resize(img, (vw, vh)))
+            if si > 0:
+                worst.append((si, frame_idx, img))
+                worst.sort(key=lambda x: -x[0])
+                del worst[args.n_worst:]
+        if i % 200 == 0:
+            print(f"  frame {frame_idx}/{n_frames}")
+
+    if writer is not None:
+        writer.release()
+    wdir = out_dir / "worst_frames"
+    wdir.mkdir(exist_ok=True)
+    for si, fi, img in worst:
+        cv2.imwrite(str(wdir / f"frame{fi:07d}_si{si:.1f}.jpg"), img)
+
+    frames = pd.DataFrame(frame_rows)
+    dets = pd.DataFrame(det_rows, columns=["frame", "time_s", "track_id", "class", "conf",
+                                           "x1", "y1", "x2", "y2", "box_area_px"])
+    frames["chainage_m"] = track.chainage_at(frames["time_s"])
+    frames["lat"], frames["lon"] = track.latlon_at_time(frames["time_s"])
+    if len(dets):
+        dets = dets.merge(frames[["frame", "chainage_m", "lat", "lon"]], on="frame", how="left")
+    return frames, dets
+
+
+def unique_defects(dets, min_hits):
+    # One physical defect shows up in many frames. Count each ByteTrack id once,
+    # class by majority vote, located where its box was biggest (closest to the car).
+    if dets.empty:
+        return pd.DataFrame(columns=["track_id", "class", "chainage_m", "hits"])
+    tracked = dets[dets["track_id"] >= 0]
+    rows = []
+    for tid, g in tracked.groupby("track_id"):
+        if len(g) < min_hits:
+            continue
+        cls = Counter(g["class"]).most_common(1)[0][0]
+        nearest = g.loc[g["box_area_px"].idxmax()]
+        rows.append({"track_id": tid, "class": cls, "chainage_m": nearest["chainage_m"], "hits": len(g)})
+    return pd.DataFrame(rows, columns=["track_id", "class", "chainage_m", "hits"])
+
+
+def segment_table(frames, defects, seg_len, track):
+    end = frames["chainage_m"].max()
+    n = int(np.floor(end / seg_len)) + 1
+    seg = pd.DataFrame({"segment_id": np.arange(n)})
+    seg["segment_length_m"] = seg_len
+    seg["start_m"] = seg["segment_id"] * seg_len
+    seg["end_m"] = np.minimum(seg["start_m"] + seg_len, end)
+    seg["start_lat"], seg["start_lon"] = track.latlon_at_chainage(seg["start_m"])
+    seg["end_lat"], seg["end_lon"] = track.latlon_at_chainage(seg["end_m"])
+
+    fseg = np.floor(frames["chainage_m"] / seg_len).astype(int)
+    g = frames.groupby(fseg)["severity"]
+    seg["frames"] = g.size().reindex(seg["segment_id"]).fillna(0).astype(int).values
+    seg["severity_mean"] = g.mean().reindex(seg["segment_id"]).values
+    seg["severity_p90"] = g.quantile(0.9).reindex(seg["segment_id"]).values
+
+    counts = defaultdict(lambda: np.zeros(n, int))
+    if not defects.empty:
+        dseg = np.floor(defects["chainage_m"] / seg_len).astype(int).clip(0, n - 1)
+        for s, c in zip(dseg, defects["class"]):
+            counts[c][s] += 1
+    for c in CLASS_NAMES:
+        seg[f"n_{c}"] = counts[c]
+    seg["n_total"] = seg[[f"n_{c}" for c in CLASS_NAMES]].sum(axis=1)
+    seg["defects_per_km"] = seg["n_total"] / (seg["end_m"] - seg["start_m"]).clip(lower=1) * 1000
+    seg["condition"] = [condition(v) for v in seg["severity_mean"]]
+    seg["location_source"] = track.source
+    seg["severity_mean"] = seg["severity_mean"].round(3)
+    seg["severity_p90"] = seg["severity_p90"].round(3)
+    seg["defects_per_km"] = seg["defects_per_km"].round(1)
+    seg["end_m"] = seg["end_m"].round(1)
+    return seg
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--video", required=True, type=Path)
+    ap.add_argument("--weights", default="runs/rdd_yolo26n/weights/best.pt")
+    ap.add_argument("--gpx")
+    ap.add_argument("--nmea")
+    ap.add_argument("--track-csv", help="csv with time_s,lat,lon (time_s = seconds from video start)")
+    ap.add_argument("--assume-speed-kmh", type=float,
+                    help="only used when no GPS is found; chainage = speed * time")
+    ap.add_argument("--gps-offset-s", type=float, default=0.0,
+                    help="added to video time before looking up the GPS track")
+    ap.add_argument("--sample-fps", type=float, default=10.0)
+    ap.add_argument("--conf", type=float, default=0.25)
+    ap.add_argument("--imgsz", type=int, default=640)
+    ap.add_argument("--road-top", type=float, default=0.45)
+    ap.add_argument("--min-hits", type=int, default=2)
+    ap.add_argument("--device", default="mps")
+    ap.add_argument("--save-video", action="store_true")
+    ap.add_argument("--n-worst", type=int, default=12)
+    ap.add_argument("--out", type=Path, default=Path("outputs"))
+    args = ap.parse_args()
+
+    track = load_track(args.video, gpx=args.gpx, nmea=args.nmea, csv=args.track_csv,
+                       assumed_speed_kmh=args.assume_speed_kmh, time_offset_s=args.gps_offset_s)
+    print("chainage from:", track.source)
+    out_dir = args.out / args.video.stem
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    frames, dets = run_detection(args, track, out_dir)
+    defects = unique_defects(dets, args.min_hits)
+    frames.to_csv(out_dir / "frames.csv", index=False)
+    dets.to_csv(out_dir / "detections.csv", index=False)
+    defects.to_csv(out_dir / "defects.csv", index=False)
+    for seg_len, name in ((100, "segments_100m.csv"), (1000, "segments_1km.csv")):
+        segment_table(frames, defects, seg_len, track).to_csv(out_dir / name, index=False)
+
+    print(f"{len(frames)} frames, {len(dets)} boxes, {len(defects)} tracked defects, "
+          f"{frames['chainage_m'].max():.0f} m surveyed -> {out_dir}")
+
+
+if __name__ == "__main__":
+    main()
