@@ -96,8 +96,9 @@ def run_detection(args, track, out_dir):
 def unique_defects(dets, min_hits):
     # One physical defect shows up in many frames. Count each ByteTrack id once,
     # class by majority vote, located where its box was biggest (closest to the car).
+    cols = ["track_id", "class", "time_s", "chainage_m", "hits"]
     if dets.empty:
-        return pd.DataFrame(columns=["track_id", "class", "chainage_m", "hits"])
+        return pd.DataFrame(columns=cols)
     tracked = dets[dets["track_id"] >= 0]
     rows = []
     for tid, g in tracked.groupby("track_id"):
@@ -105,41 +106,54 @@ def unique_defects(dets, min_hits):
             continue
         cls = Counter(g["class"]).most_common(1)[0][0]
         nearest = g.loc[g["box_area_px"].idxmax()]
-        rows.append({"track_id": tid, "class": cls, "chainage_m": nearest["chainage_m"], "hits": len(g)})
-    return pd.DataFrame(rows, columns=["track_id", "class", "chainage_m", "hits"])
+        rows.append({"track_id": tid, "class": cls, "time_s": nearest["time_s"],
+                     "chainage_m": nearest["chainage_m"], "hits": len(g)})
+    return pd.DataFrame(rows, columns=cols)
 
 
-def segment_table(frames, defects, seg_len, track):
-    end = frames["chainage_m"].max()
-    n = int(np.floor(end / seg_len)) + 1
+def segment_table(frames, defects, size, by, track):
+    # by = "distance" (size in metres, needs GPS or an assumed speed) or
+    # "time" (size in seconds of video, for footage with no location at all).
+    # Same columns either way so the dashboard only has to handle one format.
+    key = "chainage_m" if by == "distance" else "time_s"
+    end = frames[key].max()
+    n = int(np.floor(end / size)) + 1
     seg = pd.DataFrame({"segment_id": np.arange(n)})
-    seg["segment_length_m"] = seg_len
-    seg["start_m"] = seg["segment_id"] * seg_len
-    seg["end_m"] = np.minimum(seg["start_m"] + seg_len, end)
-    seg["start_lat"], seg["start_lon"] = track.latlon_at_chainage(seg["start_m"])
-    seg["end_lat"], seg["end_lon"] = track.latlon_at_chainage(seg["end_m"])
+    seg["segment_by"] = by
+    seg["segment_size"] = size
 
-    fseg = np.floor(frames["chainage_m"] / seg_len).astype(int)
-    g = frames.groupby(fseg)["severity"]
-    seg["frames"] = g.size().reindex(seg["segment_id"]).fillna(0).astype(int).values
-    seg["severity_mean"] = g.mean().reindex(seg["segment_id"]).values
-    seg["severity_p90"] = g.quantile(0.9).reindex(seg["segment_id"]).values
+    fseg = np.floor(frames[key] / size).astype(int)
+    by_seg = frames.groupby(fseg)
+    seg["start_s"] = by_seg["time_s"].min().reindex(seg["segment_id"]).values
+    seg["end_s"] = by_seg["time_s"].max().reindex(seg["segment_id"]).values
+    if by == "distance":
+        seg["start_m"] = seg["segment_id"] * size
+        seg["end_m"] = np.minimum(seg["start_m"] + size, end).round(1)
+        seg["start_lat"], seg["start_lon"] = track.latlon_at_chainage(seg["start_m"])
+        seg["end_lat"], seg["end_lon"] = track.latlon_at_chainage(seg["end_m"])
+    else:
+        for c in ("start_m", "end_m", "start_lat", "start_lon", "end_lat", "end_lon"):
+            seg[c] = np.nan
+
+    sev = by_seg["severity"]
+    seg["frames"] = sev.size().reindex(seg["segment_id"]).fillna(0).astype(int).values
+    seg["severity_mean"] = sev.mean().reindex(seg["segment_id"]).round(3).values
+    seg["severity_p90"] = sev.quantile(0.9).reindex(seg["segment_id"]).round(3).values
 
     counts = defaultdict(lambda: np.zeros(n, int))
     if not defects.empty:
-        dseg = np.floor(defects["chainage_m"] / seg_len).astype(int).clip(0, n - 1)
+        dseg = np.floor(defects[key] / size).astype(int).clip(0, n - 1)
         for s, c in zip(dseg, defects["class"]):
             counts[c][s] += 1
     for c in CLASS_NAMES:
         seg[f"n_{c}"] = counts[c]
     seg["n_total"] = seg[[f"n_{c}" for c in CLASS_NAMES]].sum(axis=1)
-    seg["defects_per_km"] = seg["n_total"] / (seg["end_m"] - seg["start_m"]).clip(lower=1) * 1000
+    if by == "distance":
+        seg["defects_per_km"] = (seg["n_total"] / (seg["end_m"] - seg["start_m"]).clip(lower=1) * 1000).round(1)
+    else:
+        seg["defects_per_km"] = np.nan
     seg["condition"] = [condition(v) for v in seg["severity_mean"]]
     seg["location_source"] = track.source
-    seg["severity_mean"] = seg["severity_mean"].round(3)
-    seg["severity_p90"] = seg["severity_p90"].round(3)
-    seg["defects_per_km"] = seg["defects_per_km"].round(1)
-    seg["end_m"] = seg["end_m"].round(1)
     return seg
 
 
@@ -152,6 +166,8 @@ def main():
     ap.add_argument("--track-csv", help="csv with time_s,lat,lon (time_s = seconds from video start)")
     ap.add_argument("--assume-speed-kmh", type=float,
                     help="only used when no GPS is found; chainage = speed * time")
+    ap.add_argument("--no-gps", action="store_true",
+                    help="footage has no location: segment by video time (10 s and 60 s) instead of distance")
     ap.add_argument("--gps-offset-s", type=float, default=0.0,
                     help="added to video time before looking up the GPS track")
     ap.add_argument("--sample-fps", type=float, default=10.0)
@@ -166,7 +182,8 @@ def main():
     args = ap.parse_args()
 
     track = load_track(args.video, gpx=args.gpx, nmea=args.nmea, csv=args.track_csv,
-                       assumed_speed_kmh=args.assume_speed_kmh, time_offset_s=args.gps_offset_s)
+                       assumed_speed_kmh=args.assume_speed_kmh, time_offset_s=args.gps_offset_s,
+                       allow_no_distance=args.no_gps)
     print("chainage from:", track.source)
     out_dir = args.out / args.video.stem
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -176,11 +193,15 @@ def main():
     frames.to_csv(out_dir / "frames.csv", index=False)
     dets.to_csv(out_dir / "detections.csv", index=False)
     defects.to_csv(out_dir / "defects.csv", index=False)
-    for seg_len, name in ((100, "segments_100m.csv"), (1000, "segments_1km.csv")):
-        segment_table(frames, defects, seg_len, track).to_csv(out_dir / name, index=False)
+    if track.has_distance:
+        plan = [(100, "distance", "segments_100m.csv"), (1000, "distance", "segments_1km.csv")]
+    else:
+        plan = [(10, "time", "segments_10s.csv"), (60, "time", "segments_60s.csv")]
+    for size, by, name in plan:
+        segment_table(frames, defects, size, by, track).to_csv(out_dir / name, index=False)
 
-    print(f"{len(frames)} frames, {len(dets)} boxes, {len(defects)} tracked defects, "
-          f"{frames['chainage_m'].max():.0f} m surveyed -> {out_dir}")
+    surveyed = f"{frames['chainage_m'].max():.0f} m" if track.has_distance else f"{frames['time_s'].max():.0f} s (no distance)"
+    print(f"{len(frames)} frames, {len(dets)} boxes, {len(defects)} tracked defects, {surveyed} -> {out_dir}")
 
 
 if __name__ == "__main__":

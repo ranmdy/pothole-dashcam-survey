@@ -6,6 +6,8 @@ from pathlib import Path
 
 from ultralytics import YOLO
 
+RUNS = Path(__file__).resolve().parent.parent / "runs"
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -18,7 +20,7 @@ def main():
 
     model = YOLO(args.weights)
     m = model.val(data=args.data, split="test", imgsz=args.imgsz, device=args.device,
-                  batch=16, conf=0.001, iou=0.6, plots=True, project="runs", name="test_eval", exist_ok=True)
+                  batch=16, conf=0.001, iou=0.6, plots=True, project=str(RUNS), name="test_eval", exist_ok=True)
 
     names = model.names
     per_class = {}

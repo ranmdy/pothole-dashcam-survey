@@ -141,17 +141,28 @@ def _clean(t, lat, lon):
 
 
 class Track:
+    # Three cases: a real GPS track, an assumed constant speed, or nothing at
+    # all (then chainage is NaN and survey.py falls back to time segments).
     def __init__(self, track=None, assumed_speed_kmh=None, time_offset_s=0.0):
-        if track is None and assumed_speed_kmh is None:
-            raise ValueError("need either a GPS track or an assumed speed")
         self.track = track
         self.speed = None if assumed_speed_kmh is None else assumed_speed_kmh / 3.6
         self.offset = time_offset_s
-        self.source = "gps" if track is not None else f"assumed_{assumed_speed_kmh:g}kmh"
+        if track is not None:
+            self.source = "gps"
+        elif self.speed is not None:
+            self.source = f"assumed_{assumed_speed_kmh:g}kmh"
+        else:
+            self.source = "none"
+
+    @property
+    def has_distance(self):
+        return self.source != "none"
 
     def chainage_at(self, video_t):
         video_t = np.asarray(video_t, float) + self.offset
         if self.track is None:
+            if self.speed is None:
+                return np.full(np.shape(video_t), np.nan)
             return video_t * self.speed
         return np.interp(video_t, self.track["t"], self.track["chainage"])
 
@@ -171,7 +182,8 @@ class Track:
         return np.interp(video_t, self.track["t"], self.track["lat"]), np.interp(video_t, self.track["t"], self.track["lon"])
 
 
-def load_track(video_path, gpx=None, nmea=None, csv=None, assumed_speed_kmh=None, time_offset_s=0.0):
+def load_track(video_path, gpx=None, nmea=None, csv=None, assumed_speed_kmh=None, time_offset_s=0.0,
+               allow_no_distance=False):
     track = None
     if gpx:
         track = from_gpx(gpx)
@@ -186,6 +198,9 @@ def load_track(video_path, gpx=None, nmea=None, csv=None, assumed_speed_kmh=None
         return Track(track, time_offset_s=time_offset_s)
     if assumed_speed_kmh:
         return Track(None, assumed_speed_kmh=assumed_speed_kmh)
+    if allow_no_distance:
+        return Track(None)
     hint = "" if shutil.which("exiftool") else " (exiftool isn't installed, so embedded GPS can't be read: brew install exiftool)"
     raise SystemExit(f"No usable GPS found for {video_path}{hint}. Pass --gpx/--nmea/--track-csv, "
-                     "or --assume-speed-kmh if you accept a constant-speed chainage.")
+                     "or --assume-speed-kmh if you accept a constant-speed chainage, "
+                     "or --no-gps to report by video time only.")

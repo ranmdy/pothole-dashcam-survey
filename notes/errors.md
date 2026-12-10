@@ -29,3 +29,49 @@ Gotcha on the way: figshare redirects to a signed R2 URL that expires after 10 s
 ## 2026-12-09 - no Nigerian road damage dataset I could verify
 
 Looked for a public, labelled Nigerian (or wider West African) pothole/crack set on Kaggle, Roboflow, Mendeley and in the literature and didn't find one I could confirm. The closest African data is the Stellenbosch pothole set from South Africa (Nienaber, Booysen and Kroon 2015), but it's pothole-only and about 23 GB in the Dataset Ninja mirror, too big for this disk right now. Still open. For now the model is trained on RDD2022 only, and India is the closest match in the mix (similar mix of road quality and phone-on-dashboard camera).
+
+## 2026-12-10 - venv empty again the next morning
+
+The reinstall from last night never finished. The shell that was waiting on it got killed (exit 137) when I closed things down, and the venv still only had `_virtualenv.py` in it. The RDD2022 range downloads had finished fine though, and I checked every zip against the byte ranges (India 526,709,145 B, Japan 1,072,598,857 B, etc.). Reinstalled ultralytics 8.4.231 with the private uv cache and it took a couple of minutes. torch 2.15.0, MPS available.
+
+## 2026-12-10 - RDD2022 has more label codes than the paper's four classes
+
+`prepare_rdd.py` keeps D00/D10/D20/D40 and drops everything else. What got dropped over the five countries:
+
+| code | count | what it is (my reading) |
+|---|---|---|
+| D44 | 5057 | white line blur |
+| D50 | 3581 | manhole cover |
+| D43 | 793 | crosswalk blur |
+| Repair | 277 | patched area |
+| D01 | 179 | longitudinal construction joint |
+| D11 | 45 | transverse construction joint |
+| D0w0 | 1 | typo for D00, only one so I just dropped it |
+| degenerate box | 1 | zero-width box |
+
+D44/D43/D50 are from the older RDD2018/2020 label set and only show up in Japan and India. Mentioning it because if you train with them still in, the class count silently changes. The split came out as 22,265 train / 2,779 val / 2,779 test images, about 7,000 of the train images have no damage at all (kept as background).
+
+## 2026-12-10 - Ultralytics saved my smoke run to ~/runs/detect/runs/
+
+Passing `project="runs"` to `model.train()` didn't put it in the project folder. Ultralytics 8.4 treats a relative project as relative to its own runs dir, so it ended up in `~/runs/detect/runs/smoke`. Fixed by building an absolute path from `__file__` in train.py and evaluate.py, and deleted the stray folder.
+
+Same smoke run also printed `NMS time limit 3.600s exceeded` during validation. That is normal after 1 epoch on 2% of the data: the model fires thousands of low-confidence boxes per image. Not a bug.
+
+## 2026-12-10 - training is much slower than I planned for
+
+Full train set at 640 px on the M5: about 2 s per batch of 16, so ~45-50 min per epoch. Ultralytics also logs "Using 0 dataloader workers" on MPS. The real problem is that four other projects were running heavy Python jobs on the same machine at the same time, so the GPU and CPU were shared. 20 epochs would have been ~15 h. Killed it 8 minutes in and restarted at 10 epochs (around 8 h). Ten epochs is short for RDD (the CRDDC papers train for 100+), so the mAP here should be read as a fine-tune baseline, not a tuned number.
+
+## 2026-12-10 - pandas missing
+
+`ModuleNotFoundError: No module named 'pandas'` when running the tests. Older ultralytics pulled pandas in, 8.4 doesn't. It was already in requirements.txt, it just wasn't installed in the venv. Installed it.
+
+## 2026-12-10 - no open Nigerian dashcam video with GPS
+
+Still open, and it changes how the demo reports.
+
+- Wikimedia Commons: found a few CC-licensed Nigerian road videos. Only one is a real drive (Enugu Expressway to UNN Nsukka, 7 min, 640x360). It's a route guide with a presenter intro, text overlays and jump cuts, and no GPS. The Abuja highway clip is filmed out of a side window, and the two East-West road clips are handheld.
+- Commons API started answering `HTTP 429 Too Many Requests` after a handful of search calls (probably shared IP with my other projects). Read the file pages a different way instead of hammering it.
+- KartaView (OpenStreetCam) API: no response at all (`HTTP 000`), even though kartaview.org itself loads.
+- Mapillary: `Invalid OAuth 2.0 Access Token`. The API needs a token from a developer account, so I decided not to go that way for now.
+
+Since there's no GPS and I don't want to make up a driving speed, the survey script got a `--no-gps` mode that segments by video time (10 s and 60 s) instead of distance. Same CSV columns, the distance ones are just empty.
