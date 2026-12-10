@@ -83,3 +83,11 @@ Ran survey.py end to end on the East-West clip with the epoch-1 checkpoint. It w
 Fix: evaluate.py now picks the confidence threshold where mean F1 over the four classes peaks on the val split, saves it as `survey_conf` in notes/eval_test.json, and survey.py uses that by default. It's chosen on val, not test, so the test mAP stays clean.
 
 Also, the first `model.track()` call made Ultralytics auto-install `lap` (needed by the ByteTrack matcher) mid-run and print "Restart runtime". The run still finished fine. Added `lap` to requirements.txt so it's installed up front.
+
+## 2026-12-10 - OpenCV reads 10 frames of the Ogg video and stops
+
+The trimmed Enugu run crashed with `KeyError: 'time_s'` after processing nothing. The KeyError was just the empty frames table. The cause was that OpenCV's own bundled ffmpeg reports 10,787 frames for the Theora `.ogg` but `grab()` returns False after frame 10, with no error. The system ffmpeg (Homebrew) decodes the whole file with no complaints, and the VP9 `.webm` clips read fine in OpenCV (542/543 and 1839/1839 frames).
+
+Fix: survey.py now converts `.ogg`/`.ogv` input to H.264 mp4 once with the system ffmpeg before reading, and stops with a readable message if no frames come out at all. Side note: the converted file reports 24.5 fps and 10,570 frames instead of 25 fps and 10,787, but the duration matches (431.4 s vs 431.5 s), and all times in the output are frame / fps from the file that was actually read, so they're consistent.
+
+While at it I replaced `model.track(source=video, vid_stride=...)` with my own frame loop so I can trim with `--start-s/--end-s`. The Enugu clip has a presenter intro until ~110 s and credits after ~415 s.

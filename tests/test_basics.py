@@ -130,3 +130,15 @@ def test_unique_defects_majority_class_and_min_hits():
     d = unique_defects(dets, min_hits=2)
     assert len(d) == 1
     assert d.iloc[0]["class"] == "pothole" and d.iloc[0]["chainage_m"] == 12.0
+
+
+def test_segments_start_at_first_surveyed_one():
+    track = Track(None)
+    t = np.arange(110, 135, 0.5)  # survey trimmed to start at 110 s
+    frames = pd.DataFrame({"frame": (t * 25).astype(int), "time_s": t, "severity": 1.0, "chainage_m": np.nan})
+    defects = pd.DataFrame({"track_id": [1], "class": ["pothole"], "time_s": [131.0],
+                            "chainage_m": [np.nan], "hits": [2]})
+    seg = segment_table(frames, defects, 10, "time", track)
+    assert list(seg["segment_id"]) == [11, 12, 13]
+    assert list(seg["n_pothole"]) == [0, 0, 1]
+    assert seg["frames"].min() > 0

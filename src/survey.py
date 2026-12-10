@@ -12,6 +12,8 @@
 
 import argparse
 import json
+import shutil
+import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -24,15 +26,32 @@ from gps import load_track
 from severity import CLASS_NAMES, condition, frame_severity
 
 
+def readable_video(path):
+    # OpenCV's bundled ffmpeg gives up on Ogg/Theora after ~10 frames (no error,
+    # grab() just returns False). The system ffmpeg decodes it fine, so convert once.
+    if path.suffix.lower() not in (".ogg", ".ogv"):
+        return path
+    mp4 = path.with_suffix(".mp4")
+    if not mp4.exists():
+        if shutil.which("ffmpeg") is None:
+            raise SystemExit(f"{path.name}: OpenCV can't read Ogg/Theora properly and ffmpeg isn't installed")
+        print(f"converting {path.name} -> {mp4.name}")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-c:v", "libx264", "-crf", "18",
+                        "-pix_fmt", "yuv420p", "-an", str(mp4)], check=True)
+    return mp4
+
+
 def run_detection(args, track, out_dir):
     cap = cv2.VideoCapture(str(args.video))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    cap.release()
     stride = max(1, round(fps / args.sample_fps))
-    print(f"{args.video}: {n_frames} frames at {fps:.2f} fps, {w}x{h}, processing every {stride} frame(s)")
+    first = int(round(args.start_s * fps))
+    last = n_frames - 1 if args.end_s is None else min(n_frames - 1, int(round(args.end_s * fps)))
+    print(f"{args.video}: {n_frames} frames at {fps:.2f} fps, {w}x{h}, "
+          f"processing frames {first}-{last}, every {stride}")
 
     model = YOLO(args.weights)
     writer = None
@@ -43,12 +62,24 @@ def run_detection(args, track, out_dir):
 
     det_rows, frame_rows = [], []
     worst = []  # (si, frame_idx, image) kept small
-    results = model.track(source=str(args.video), stream=True, vid_stride=stride, conf=args.conf,
-                          imgsz=args.imgsz, device=args.device, tracker="bytetrack.yaml",
-                          persist=True, verbose=False)
-    for i, r in enumerate(results):
-        frame_idx = i * stride
+    # Reading frames myself rather than model.track(source=video) so the frame
+    # index (and so the time) is exact, and so I can skip intros and credits.
+    # Seeking in .ogg/.webm isn't reliable, so just read and throw frames away.
+    frame_idx = -1
+    n_done = 0
+    while True:
+        ok = cap.grab()
+        frame_idx += 1
+        if not ok or frame_idx > last:
+            break
+        if frame_idx < first or (frame_idx - first) % stride:
+            continue
+        ok, frame = cap.retrieve()
+        if not ok:
+            break
         t = frame_idx / fps
+        r = model.track(frame, conf=args.conf, imgsz=args.imgsz, device=args.device,
+                        tracker="bytetrack.yaml", persist=True, verbose=False)[0]
         boxes = r.boxes
         xyxy = boxes.xyxy.cpu().numpy() if len(boxes) else np.zeros((0, 4))
         cls = boxes.cls.cpu().numpy().astype(int) if len(boxes) else np.zeros(0, int)
@@ -74,9 +105,11 @@ def run_detection(args, track, out_dir):
                 worst.append((si, frame_idx, img))
                 worst.sort(key=lambda x: -x[0])
                 del worst[args.n_worst:]
-        if i % 200 == 0:
-            print(f"  frame {frame_idx}/{n_frames}")
+        n_done += 1
+        if n_done % 200 == 0:
+            print(f"  frame {frame_idx}/{last}")
 
+    cap.release()
     if writer is not None:
         writer.release()
     wdir = out_dir / "worst_frames"
@@ -121,8 +154,11 @@ def segment_table(frames, defects, size, by, track):
     # Same columns either way so the dashboard only has to handle one format.
     key = "chainage_m" if by == "distance" else "time_s"
     end = frames[key].max()
-    n = int(np.floor(end / size)) + 1
-    seg = pd.DataFrame({"segment_id": np.arange(n)})
+    # ids stay tied to absolute chainage/time (id 3 at 100 m = 300-400 m), but
+    # start at the first surveyed one so a trimmed intro doesn't leave empty rows
+    id0 = int(np.floor(frames[key].min() / size))
+    n = int(np.floor(end / size)) + 1 - id0
+    seg = pd.DataFrame({"segment_id": np.arange(id0, id0 + n)})
     seg["segment_by"] = by
     seg["segment_size"] = size
 
@@ -146,9 +182,9 @@ def segment_table(frames, defects, size, by, track):
 
     counts = defaultdict(lambda: np.zeros(n, int))
     if not defects.empty:
-        dseg = np.floor(defects[key] / size).astype(int).clip(0, n - 1)
+        dseg = np.floor(defects[key] / size).astype(int).clip(id0, id0 + n - 1)
         for s, c in zip(dseg, defects["class"]):
-            counts[c][s] += 1
+            counts[c][s - id0] += 1
     for c in CLASS_NAMES:
         seg[f"n_{c}"] = counts[c]
     seg["n_total"] = seg[[f"n_{c}" for c in CLASS_NAMES]].sum(axis=1)
@@ -174,6 +210,8 @@ def main():
                     help="footage has no location: segment by video time (10 s and 60 s) instead of distance")
     ap.add_argument("--gps-offset-s", type=float, default=0.0,
                     help="added to video time before looking up the GPS track")
+    ap.add_argument("--start-s", type=float, default=0.0, help="skip intros, parking etc.")
+    ap.add_argument("--end-s", type=float, default=None)
     ap.add_argument("--sample-fps", type=float, default=10.0)
     ap.add_argument("--conf", type=float, default=None,
                     help="default: survey_conf from notes/eval_test.json (best F1 on val), else 0.25")
@@ -190,6 +228,7 @@ def main():
         eval_file = Path(__file__).resolve().parent.parent / "notes" / "eval_test.json"
         args.conf = json.loads(eval_file.read_text())["survey_conf"] if eval_file.exists() else 0.25
     print("confidence threshold:", args.conf)
+    args.video = readable_video(args.video)
 
     track = load_track(args.video, gpx=args.gpx, nmea=args.nmea, csv=args.track_csv,
                        assumed_speed_kmh=args.assume_speed_kmh, time_offset_s=args.gps_offset_s,
@@ -199,6 +238,8 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     frames, dets = run_detection(args, track, out_dir)
+    if frames.empty:
+        raise SystemExit("no frames were read, check --start-s/--end-s and that OpenCV can decode the file")
     defects = unique_defects(dets, args.min_hits)
     frames.to_csv(out_dir / "frames.csv", index=False)
     dets.to_csv(out_dir / "detections.csv", index=False)
