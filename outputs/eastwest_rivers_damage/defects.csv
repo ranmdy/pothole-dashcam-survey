@@ -1,4 +1,4 @@
 track_id,class,time_s,chainage_m,hits
 4,longitudinal_crack,0.817,,4
-18,transverse_crack,7.147,,3
-21,alligator_crack,10.72,,4
+20,transverse_crack,7.351,,3
+24,alligator_crack,10.72,,3

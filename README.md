@@ -2,7 +2,7 @@
 
 This takes a drive recorded on a dashcam (or a phone stuck to the windscreen), finds potholes and road cracks frame by frame with a YOLO26 detector, and rolls the result up into 100 m and 1 km road segments with a simple severity score. The output is a CSV per segment that a road agency, or my results dashboard (project 11), can colour on a map.
 
-Why I built it: most Nigerian roads, including a lot of federal ones, don't get a regular condition survey. Pavement condition is usually judged by eye or by complaint. A cheap camera that's in a lot of cars and buses already is a reasonable way to get a first screening of where the bad kilometres are, before anyone sends a proper survey crew. It isn't a replacement for a PCI survey to ASTM D6433. It's a way to decide where to look first.
+Why I built it: my impression is that road condition in Nigeria is mostly judged by eye or by complaint rather than by a regular instrumented survey. I haven't got a source for how often roads are actually surveyed, so take that as my motivation, not a finding. A cheap camera that is already in a lot of cars and buses seems a reasonable way to get a first screening of where the bad kilometres are, before anyone sends a proper survey crew. It isn't a replacement for a PCI survey to ASTM D6433. It's a way to decide where to look first.
 
 ## What's in here
 
@@ -26,7 +26,7 @@ Weights, the dataset and the videos are not in the repo (too big). How to get th
 
 Ultralytics YOLO26, nano size (`yolo26n.pt`, 2.4 M parameters fused), starting from the COCO-pretrained weights and fine-tuned on road damage. I checked that YOLO26 actually exists and installs before building on it: it ships in `ultralytics>=8.4.0`, and I'm on 8.4.231. I went with nano because the end use is a laptop or a cheap edge box going through hours of video. A bigger model would probably score a few points higher.
 
-Training settings worth knowing: 640 px, batch 16, 10 epochs, AdamW chosen automatically by Ultralytics, seed 42. I turned off vertical flips and rotation augmentation because a longitudinal crack rotated 90 degrees becomes a transverse crack, which would teach the model the wrong label. Left-right flips are fine.
+Training settings worth knowing: 640 px, batch 16, 10 epochs, AdamW chosen automatically by Ultralytics, seed 42. I kept vertical flips and rotation augmentation off because a longitudinal crack rotated 90 degrees becomes a transverse crack, which would teach the model the wrong label. Left-right flips are fine.
 
 10 epochs is short. Papers on RDD2022 typically train for 100 or more. I was limited by running on a laptop GPU (Apple M5, MPS backend) that was busy with other jobs at the same time (see notes/errors.md). Treat the numbers below as a fine-tune baseline.
 
@@ -47,7 +47,7 @@ Four classes are used, the ones defined in the paper:
 
 Other codes in the xml files (white line blur, manholes, crosswalk blur, construction joints, repairs) are dropped. Counts are in notes/errors.md.
 
-The full archive is a single 13.3 GB zip, and Norway alone is 10.6 GB of it. I only used five countries: India, Japan, Czech, United States and China (motorbike). Norway is too big for my disk, and China_Drone is a top-down drone view, which doesn't look like a dashcam. The country zips are stored uncompressed inside the big zip, so you can pull a single country with an HTTP range request instead of downloading 13 GB. The byte ranges I used are in notes/errors.md.
+The full archive is a single 13.3 GB zip, and Norway alone is 10.6 GB of it. I only used five countries: India, Japan, Czech, United States and China (motorbike). Norway is 10.6 GB, and with the unpacked copy that was more than I wanted to spend on a laptop with about 30 GB free. China_Drone is a top-down drone view, which doesn't look like a dashcam. The country zips are stored uncompressed inside the big zip, so you can pull a single country with an HTTP range request instead of downloading 13 GB. The byte ranges I used are in the commands below (how I found them is in notes/errors.md).
 
 ```bash
 mkdir -p data/raw/rdd2022 && cd data/raw/rdd2022
@@ -80,7 +80,7 @@ I don't have my own dashcam footage yet, so the demo runs on freely licensed vid
 | file in data/video/ | what it is | licence | author |
 |---|---|---|---|
 | enugu_nsukka_expressway.ogg | 7 min route guide along Enugu Expressway into UNN Nsukka, 640x360. Mostly forward-facing driving, with a presenter intro, overlays and cuts | CC BY-SA 4.0 | Alligator TV |
-| eastwest_rivers_damage.webm | 18 s, handheld, severely cracked and broken section of the East-West road, Rivers State, after the 2022 floods | CC BY-SA 4.0 | Ayaosigodfrey |
+| eastwest_rivers_damage.webm | 18 s, handheld, severely cracked and broken section of the East-West road, Rivers State, damaged by flooding (filmed 2 May 2023 according to the Commons page) | CC BY-SA 4.0 | Ayaosigodfrey |
 
 Source pages:
 - https://commons.wikimedia.org/wiki/File:Enugu_Express_Road,_Enugu_State_to_the_University_of_Nigeria,_Nsukka_(UNN).ogg
@@ -137,18 +137,24 @@ The two sample runs in `outputs/` were made with:
 .venv/bin/python -m pytest tests -q
 ```
 
-`yolo26n.pt` downloads itself from the Ultralytics release on first use. train.py expects it in `weights/`.
+train.py expects the starting weights in `weights/`. Get them once with:
+
+```bash
+mkdir -p weights && curl -L -o weights/yolo26n.pt https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
+```
 
 ### Where the location comes from
 
 survey.py tries these in order:
 
 1. `--gpx track.gpx`, `--nmea log.nmea`, or `--track-csv track.csv` (columns `time_s,lat,lon`, time in seconds from the start of the video). Use one of these if your camera or phone app logs GPS separately.
-2. GPS embedded in the video file, read with `exiftool -ee`. That covers most dashcams that store GPS in the MP4 (Novatek-based ones like Viofo, BlackVue, GoPro and others). Needs `brew install exiftool`.
+2. GPS embedded in the video file, read with `exiftool -ee3` (`brew install exiftool`). exiftool knows the embedded GPS formats of a lot of dashcams, but I have not been able to test this branch: the footage I have has no GPS and exiftool isn't installed on my machine. Treat it as untested, and if it fails on your camera, export a GPX/NMEA file and use option 1.
 3. `--assume-speed-kmh 40`: constant-speed chainage. Only if you accept that assumption. It goes into the `location_source` column so nobody mistakes it for GPS.
 4. `--no-gps`: no distance at all, segments are by video time.
 
 If none of these is given and no embedded GPS is found, the script stops and tells you, rather than quietly guessing.
+
+The GPX, NMEA and CSV loaders are covered by tests with small made-up tracks, and I ran the whole distance mode (GPX to chainage to 100 m and 1 km CSVs) once on a synthetic straight-line track with a 3 s stop in the middle. The numbers came out as expected, but that is a check of the arithmetic, not of real GPS data.
 
 GPS chainage is the running sum of the distances between fixes. Steps under 1 m/s are treated as standing still, so a car parked at a junction doesn't build up metres from GPS wander. Steps over 60 m/s are treated as glitches. If the GPS clock and the video clock are out of step, `--gps-offset-s` shifts one against the other.
 
@@ -166,7 +172,7 @@ The weights 1/2/3 are my own judgement. Isolated linear cracks are the least urg
 
 Per segment, `severity_mean` is the average SI over all processed frames in the segment, and `severity_p90` is the 90th percentile (useful when a short bad patch gets diluted by a long good stretch).
 
-The defect counts aren't counted per frame, because one pothole shows up in 10+ frames as you drive towards it. Boxes are tracked across frames with ByteTrack (Zhang et al. 2022). Each track is counted once, with its class by majority vote, and placed where its box was largest, which is roughly when the car was closest to it. Tracks seen in fewer than 2 processed frames are ignored.
+The defect counts aren't counted per frame, because one pothole shows up in 10+ frames as you drive towards it. Boxes are tracked across frames with ByteTrack (Zhang et al. 2022), using the tracker that ships with Ultralytics. Every box counts towards the frame severity. The tracker only decides what counts as the same defect. Each track is counted once, with its class by majority vote, and placed where its box was largest, which is roughly when the car was closest to it. A track only gets an id once the tracker has matched it in a second frame, and I ignore tracks with fewer than 2 ids, so in practice a defect has to be seen in 3 processed frames in a row to be counted. Boxes that never make it that far (`track_id` -1 in detections.csv) still add to severity but not to the counts. I set the tracker's start-a-track threshold to the survey confidence (the Ultralytics default of 0.25 would silently ignore boxes between 0.206 and 0.25).
 
 The condition bands are provisional and not calibrated against any field survey. They only exist so the dashboard has something to colour by:
 
@@ -205,9 +211,10 @@ One row per segment. This is the file the dashboard (project 11) should read. Th
 ### The other files
 
 - `frames.csv`: one row per processed frame. `frame, time_s, severity, area_<class>` (fraction of the road region covered by each class), `chainage_m, lat, lon`.
-- `detections.csv`: every box. `frame, time_s, track_id, class, conf, x1, y1, x2, y2` (pixels), `box_area_px, chainage_m, lat, lon`. `track_id` is -1 if the tracker didn't assign one.
+- `detections.csv`: every box. `frame, time_s, track_id, class, conf, x1, y1, x2, y2` (pixels), `box_area_px, chainage_m, lat, lon`. `track_id` is -1 for boxes the tracker hadn't confirmed yet, or never did. They still count towards severity.
 - `defects.csv`: one row per tracked defect. `track_id, class, time_s, chainage_m, hits`.
 - `worst_frames/`: the 12 highest-severity frames with boxes drawn.
+- `bytetrack_used.yaml`: the tracker settings used for that run (the Ultralytics ByteTrack defaults, with the start-a-track threshold set to the survey confidence).
 - `annotated.mp4`: with `--save-video`. Not committed, it's big.
 
 ## Results
@@ -228,7 +235,7 @@ Test split, 2,779 images that weren't used for training or for picking the check
 
 The 0.206 is the confidence threshold the survey uses. I picked it on the val split, where mean F1 over the four classes is highest (F1 on test at that threshold is 0.557). Evaluation uses NMS IoU 0.6, which is why val mAP50 here (0.586) is a bit higher than the 0.570 Ultralytics printed at the end of training with its default 0.7.
 
-Potholes are the weakest class, which is a bit unfortunate given they matter most. At the survey threshold the model finds only about 37% of labelled potholes. Many RDD pothole labels are small and far down the road, and potholes are the rarest class in training (4,773 boxes against 12,808 longitudinal cracks). In the confusion matrix (`notes/figures/test_confusion_matrix.png`) the four classes are rarely mixed up with each other. The errors are nearly all against background: missed damage, or damage-like marks boxed on clean road.
+Potholes are the weakest class, which is a bit unfortunate given they matter most. At the survey threshold the model finds only about 37% of labelled potholes. Potholes are small in RDD: the median pothole box covers 0.6% of the image and 65% are under 1% (the median alligator crack covers 8.7%), and potholes are the rarest class in training (4,773 boxes against 12,808 longitudinal cracks). In the confusion matrix (`notes/figures/test_confusion_matrix.png`) the four classes are rarely mixed up with each other. The errors are nearly all against background: missed damage, or damage-like marks boxed on clean road.
 
 Split by country, the spread is big:
 
@@ -242,34 +249,47 @@ Split by country, the spread is big:
 
 India is the closest thing in RDD to Nigerian roads, and it's the worst. That's the part of this result I'd take most seriously. A model that does 0.31 on Indian roads shouldn't be trusted to give clean numbers on a Lagos or Enugu road without some local labels. You can rerun this with `src/evaluate.py --by-country`.
 
-For context, published RDD2022/CRDDC results are usually reported as F1 on the hidden challenge test set, not mAP on a self-made split, so I'm not putting my numbers next to theirs.
+The official RDD2022 test images have no public labels (they're scored on the CRDDC 2022 challenge leaderboard), so my numbers, from a split I made myself, can't be compared directly with the published leaderboard results.
 
 ### Nigerian footage
 
-Both Commons clips were run with the final model at the 0.206 threshold, 10 frames a second, no GPS (so segments are by video time). The CSVs and worst frames are in `outputs/`. Four of the frames are in `notes/figures/nigeria_examples.jpg`.
+Both Commons clips were run with the final model at the 0.206 threshold, about 10 processed frames a second, no GPS (so segments are by video time). The CSVs and worst frames are in `outputs/`. Four frames are in `notes/figures/nigeria_examples.jpg` and four of the Enugu pothole boxes in `notes/figures/enugu_false_positives.jpg`.
 
-East-West road, Rivers State (handheld, 18 s, badly broken pavement): 14 boxes, 3 tracked defects, one longitudinal, one transverse and one alligator crack. The detections it makes look right. It picks up a real longitudinal crack at 0.74 confidence, and it boxes the most broken stretch (around 10.7 s) as alligator cracking, which takes that frame's severity to 62.5. But it misses most of the cracking you can see with your eye. The segment table puts the first 10 s at severity 0.2 ("good") and the second at 2.9 ("fair"), and nobody who watched the clip would call that road fair. This is partly the camera, since handheld footage at walking height looks nothing like a windscreen view, and partly the domain gap.
+East-West road, Rivers State (handheld, 18 s, badly broken pavement): 39 boxes (18 longitudinal, 11 transverse, 9 alligator, 1 pothole) and 3 tracked defects, one of each crack type. The detections look right where they exist. It finds a real longitudinal crack at 0.74 confidence, and it boxes the most broken stretch (around 10.7 s) as alligator cracking, which takes that frame's severity to 63.5. But only 36 of the 181 processed frames end up with any severity, and it misses most of the cracking you can see with your eye. The 10 s segments come out at severity 0.8 ("good") and 4.3 ("fair"), and nobody who watched the clip would call that road good or fair. Part of that is the camera: it's handheld, tilted and close to the ground, which looks nothing like a windscreen view. Part of it is the domain gap.
 
-Enugu Expressway to UNN Nsukka (driving, 110-415 s of the clip, 3,737 frames): 15 boxes, 1 tracked defect. That one "pothole" (around 346.7 s) is a false positive on the kerb and grass verge at a bend, and the other low-confidence pothole boxes are edge marks and patches. The roads in this stretch, mostly inside the UNN campus, look in fair shape to me, so a near-empty result is roughly right. Still, every defect the pipeline reported on this clip is a false alarm.
+Enugu Expressway to UNN Nsukka (driving, 110-415 s of the clip, 3,737 frames): 53 boxes, 42 of them "pothole", and 1 tracked defect. I looked at the pothole boxes and they are false alarms: dark stains and patches on the carriageway, an orange laterite smear on the road edge at a bend (343 s), a mark behind a van, the kerb and grass verge at the same bend (346.7 s, the single tracked defect), and one box in the sky at 242 s (above the road line, so it adds nothing to severity). 31 of the 42 are between 320 and 350 s. From the frames I looked at, the road itself is in fair shape, so a near-empty result is roughly what I'd expect, but it is not an honest zero. Every defect the pipeline counted, and every box that drove the highest severity frame (18.8, at 346.8 s), is a false alarm. Only 42 of the 3,737 frames have any severity, and all six 60 s segments average under 0.2 ("good").
 
-So the pipeline works end to end on Nigerian video, but the detector isn't good enough on Nigerian roads yet for the severity numbers to mean much. The obvious next step is to label a few hundred frames from real Nigerian dashcam drives and fine-tune on them.
+So the pipeline works end to end on Nigerian video, but the detector isn't good enough on Nigerian roads yet for the severity numbers to mean much. It under-reads the badly broken road and over-reads stains on the good one. The obvious next step is to label a few hundred frames from real Nigerian dashcam drives and fine-tune on them.
 
 ## Limitations
 
 - No Nigerian or African images in training. Nigerian roads look different from the RDD countries: more unpaved shoulders, laterite dust and mud on the surface, more edge failure, bigger and water-filled potholes, a lot more motorcycles and keke in frame. I'd expect the model to miss some of these and confuse others. The fix is labelling a few hundred Nigerian frames and fine-tuning again.
 - 10 epochs of nano. More training and a larger model would score better on RDD.
 - The sample videos aren't real dashcam surveys. The Enugu clip has cuts, overlays and non-road shots, and the East-West clip is handheld. Severity numbers from them are a demonstration of the pipeline, not a statement about those roads.
-- No GPS on the sample videos, so they're reported by time, not distance.
+- No GPS on the sample videos, so they're reported by time, not distance. The GPS code is tested on made-up tracks only, and the exiftool path (GPS embedded in the video) has never been run on a real dashcam file.
 - Bounding boxes are a crude area measure for cracks. A segmentation model would give a better damaged-area figure.
 - The severity weights and condition bands are my assumptions, not calibrated against any field condition survey.
 - Fixed road-region line. On a steep hill or with a different mount it'll be off.
+- Stains, patches, laterite smears and kerb edges get boxed as potholes (see the Enugu clip). Nothing in the pipeline checks whether a "pothole" is a depression, and depth isn't measured at all.
+
+## Status and next steps
+
+Finished and working: the whole path from a video file to the per-segment CSVs. Data prep from RDD2022, a fine-tuned YOLO26n with held-out test numbers, a survey script with GPS (GPX, NMEA, CSV, or exiftool) or time-based segments when there's none, the severity index, 14 tests, and the annotated outputs for two Nigerian clips. The CSV columns are fixed and documented above so the dashboard project can read them.
+
+Not finished, in the order I'd tackle it:
+
+1. Labelled Nigerian road images. This is the one that matters. The model has never seen a Nigerian road, scores worst on the most similar RDD country, and false-alarms on stains and laterite on the Enugu clip. A few hundred frames from real Nigerian dashcam drives, labelled with the same four classes (including a lot of clean road and stains as background), would do more than anything else here. It would also give me a Nigerian test set, which I don't have, so right now I can't put a number on how it does on Nigerian roads. I couldn't find an open set to start from.
+2. Real dashcam footage with GPS. Everything here is reported by video time because the open footage has no GPS. A drive with a GPX or embedded GPS would exercise the per-100 m and per-km outputs on real data, and would let me test the exiftool branch.
+3. Longer training and a bigger model. Val mAP50 was still rising at epoch 10, and I only trained the nano model. Both should help, potholes in particular (recall 0.37 now).
+4. Calibrating the severity weights and condition bands against a field survey (a PCI survey of the same stretch would do), instead of my own 1/2/3 weights.
+5. Swapping boxes for segmentation masks, so crack area isn't overstated, and possibly depth from a stereo or LiDAR source to tell potholes from stains.
 
 ## References
 
 - Arya, D., Maeda, H., Ghosh, S. K., Toshniwal, D., Sekimoto, Y. (2024). RDD2022: A multi-national image dataset for automatic road damage detection. Geoscience Data Journal 11(4), 846-862. https://doi.org/10.1002/gdj3.260 (preprint arXiv:2209.08538)
-- Maeda, H., Sekimoto, Y., Seto, T., Kashiyama, T., Omata, H. (2018). Road damage detection and classification using deep neural networks with smartphone images. Computer-Aided Civil and Infrastructure Engineering 33. https://doi.org/10.1111/mice.12387
+- Maeda, H., Sekimoto, Y., Seto, T., Kashiyama, T., Omata, H. (2018). Road damage detection and classification using deep neural networks with smartphone images. Computer-Aided Civil and Infrastructure Engineering. The RDD datasets come from this group's earlier work. I'm citing the arXiv preprint (arXiv:1801.09454, "Road Damage Detection Using Deep Neural Networks with Images Captured Through a Smartphone") because I couldn't confirm the journal volume and pages.
 - Cha, Y.-J., Choi, W., Büyüköztürk, O. (2017). Deep learning-based crack damage detection using convolutional neural networks. Computer-Aided Civil and Infrastructure Engineering 32(5), 361-378. https://doi.org/10.1111/mice.12263
-- Ultralytics YOLO26 documentation, https://docs.ultralytics.com/models/yolo26/ (ultralytics 8.4.231)
+- Jocher, G. et al. (2026). Ultralytics YOLO26: Unified Real-Time End-to-End Vision Models. arXiv:2606.03748. Documentation: https://docs.ultralytics.com/models/yolo26/ (I used ultralytics 8.4.231)
 - Zhang, Y. et al. (2022). ByteTrack: Multi-object tracking by associating every detection box. ECCV 2022. arXiv:2110.06864
 - ASTM D6433-24, Standard Practice for Roads and Parking Lots Pavement Condition Index Surveys. ASTM International.
 - Nienaber, S., Booysen, M. J., Kroon, R. S. (2015). Detecting potholes using simple image processing techniques and real-world footage. Southern African Transport Conference (SATC) 2015.

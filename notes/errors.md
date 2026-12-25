@@ -105,3 +105,19 @@ Not a bug, but worth logging because it's the main finding.
 - Enugu clip: the only tracked defect is a false positive (kerb and grass at a bend, ~346.7 s), and the other low-confidence pothole boxes are edge marks.
 
 Still open. The fix is local training data: label a few hundred frames of real Nigerian dashcam footage and fine-tune again. Also worth trying more epochs (val mAP was still rising at epoch 10) and a larger model than nano.
+
+## 2026-12-25 - final pass: three things I found wrong in my own survey code
+
+Re-read the README against what the code and the outputs actually do and found these. All three changed the numbers for the Nigerian clips, so I reran both and rewrote that part of the README.
+
+1. Tracker threshold didn't match the survey threshold. Ultralytics' default ByteTrack only starts a new track for boxes with confidence >= 0.25 (`new_track_thresh`), but the survey threshold chosen from the F1 curve is 0.206. 13 of the 15 Enugu boxes had `track_id` -1 and every one of them was under 0.25. Fix: survey.py writes a tracker config per run with `track_high_thresh` and `new_track_thresh` set to the survey confidence (saved next to the outputs as `bytetrack_used.yaml`).
+
+2. `model.track()` hands back only the boxes the tracker has activated, and raw detections when it has none. So each frame's severity was being computed from a different set of boxes depending on tracker state. That's why the rerun after fix 1 dropped from 15 to 2 boxes on Enugu, which looked wrong and made me read the Ultralytics source (`trackers/track.py`, `on_predict_postprocess_end`). Fix: survey.py now runs plain `model.predict()` on every frame, uses all boxes for severity, and feeds the same boxes to `BYTETracker` only to hand out ids for counting defects. East-West went from 14 to 39 boxes and Enugu from 15 to 53 (same 0.206 threshold).
+
+3. README claims I couldn't back up, corrected: "after the 2022 floods" for the East-West clip (the Commons page gives a 2023 date and no year for the flood), "walking height" for the camera (I don't know that), pothole labels "far down the road" (I measured it: they're small, median 0.6% of the image, but sit at the same height in the frame as other classes), "published results are usually F1" (the repo README doesn't say how the CRDDC results were scored), "Norway is too big for my disk" (it was a judgement call, I had about 30 GB), "byte ranges are in errors.md" (they were in the README commands), and a sentence about Nigerian roads not being regularly surveyed, which I have no source for and have reworded as my impression.
+
+Also could not verify: the volume and pages for the Maeda et al. 2018 journal paper (the DOI redirected somewhere unexpected and the Wiley page returned 403). Cited the arXiv preprint (1801.09454) instead, which I did confirm exists. Added the YOLO26 paper (arXiv:2606.03748), checked on arxiv.org.
+
+Not tested and now stated as such in the README: the exiftool branch of gps.py (exiftool isn't installed here and I have no footage with embedded GPS). The distance mode of survey.py was run once end to end on a synthetic GPX (straight line, 25 m/s, 3 s stop): chainage 0-384 m over 18.4 s, the stop added nothing, 100 m segments landed where expected. That checks the arithmetic, not real GPS data.
+
+Closing out this round. Still open: Nigerian labelled data (the main one), real dashcam footage with GPS, longer training and a larger model, calibrating the severity bands.

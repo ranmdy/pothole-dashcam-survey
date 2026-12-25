@@ -9,7 +9,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from gps import Track, _clean, from_gpx, from_nmea, haversine_m  # noqa: E402
+from gps import Track, _clean, from_csv, from_gpx, from_nmea, haversine_m  # noqa: E402
 from severity import condition, frame_severity  # noqa: E402
 from survey import segment_table, unique_defects  # noqa: E402
 
@@ -142,3 +142,21 @@ def test_segments_start_at_first_surveyed_one():
     assert list(seg["segment_id"]) == [11, 12, 13]
     assert list(seg["n_pothole"]) == [0, 0, 1]
     assert seg["frames"].min() > 0
+
+
+def test_track_csv_and_stop(tmp_path):
+    f = tmp_path / "track.csv"
+    # 25 m/s north, stopped between t=8 and t=11
+    rows = ["time_s,lat,lon"]
+    d = 0.0
+    for t in range(21):
+        rows.append(f"{t},{9.0 + d / 111195.0:.7f},7.49")
+        if not (8 <= t < 11):
+            d += 25.0
+    f.write_text("\n".join(rows))
+    tr = Track(from_csv(f))
+    assert abs(tr.chainage_at(8.0) - 200) < 1
+    assert abs(tr.chainage_at(11.0) - 200) < 1  # the stop adds nothing
+    assert abs(tr.chainage_at(12.0) - 225) < 1
+    lat, lon = tr.latlon_at_chainage(100.0)
+    assert abs(lat - (9.0 + 100 / 111195.0)) < 1e-6 and abs(lon - 7.49) < 1e-9

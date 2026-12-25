@@ -20,7 +20,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
+import ultralytics
 from ultralytics import YOLO
+from ultralytics.trackers.byte_tracker import BYTETracker
+from ultralytics.utils import YAML, IterableSimpleNamespace
 
 from gps import load_track
 from severity import CLASS_NAMES, condition, frame_severity
@@ -41,6 +44,23 @@ def readable_video(path):
     return mp4
 
 
+def write_tracker_cfg(conf, out_dir):
+    # Ultralytics' default ByteTrack only starts a new track for boxes >= 0.25.
+    # My survey threshold is picked from the F1 curve (0.206 for the current
+    # weights), so everything between the two would be counted as a box but could
+    # never become a tracked defect. Line the tracker up with the threshold.
+    default = Path(ultralytics.__file__).parent / "cfg" / "trackers" / "bytetrack.yaml"
+    lines = []
+    for line in default.read_text().splitlines():
+        for key in ("track_high_thresh", "new_track_thresh"):
+            if line.startswith(key + ":"):
+                line = f"{key}: {conf}"
+        lines.append(line)
+    cfg = out_dir / "bytetrack_used.yaml"
+    cfg.write_text("\n".join(lines) + "\n")
+    return cfg
+
+
 def run_detection(args, track, out_dir):
     cap = cv2.VideoCapture(str(args.video))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -54,6 +74,7 @@ def run_detection(args, track, out_dir):
           f"processing frames {first}-{last}, every {stride}")
 
     model = YOLO(args.weights)
+    tracker = BYTETracker(IterableSimpleNamespace(**YAML.load(write_tracker_cfg(args.conf, out_dir))))
     writer = None
     if args.save_video:
         scale = min(1.0, 960 / w)
@@ -78,13 +99,19 @@ def run_detection(args, track, out_dir):
         if not ok:
             break
         t = frame_idx / fps
-        r = model.track(frame, conf=args.conf, imgsz=args.imgsz, device=args.device,
-                        tracker="bytetrack.yaml", persist=True, verbose=False)[0]
-        boxes = r.boxes
-        xyxy = boxes.xyxy.cpu().numpy() if len(boxes) else np.zeros((0, 4))
-        cls = boxes.cls.cpu().numpy().astype(int) if len(boxes) else np.zeros(0, int)
-        conf = boxes.conf.cpu().numpy() if len(boxes) else np.zeros(0)
-        ids = boxes.id.cpu().numpy().astype(int) if boxes.id is not None else np.full(len(boxes), -1)
+        r = model.predict(frame, conf=args.conf, imgsz=args.imgsz, device=args.device, verbose=False)[0]
+        boxes = r.boxes.cpu().numpy()
+        xyxy = boxes.xyxy if len(boxes) else np.zeros((0, 4))
+        cls = boxes.cls.astype(int) if len(boxes) else np.zeros(0, int)
+        conf = boxes.conf if len(boxes) else np.zeros(0)
+
+        # Every box counts for severity. The tracker only hands out ids so that
+        # one physical defect can be counted once. Not using model.track() here:
+        # it returns only boxes the tracker has activated (and falls back to the
+        # raw ones when it has none), so frames ended up using different inputs.
+        ids = np.full(len(boxes), -1)
+        for row in tracker.update(boxes):
+            ids[int(row[-1])] = int(row[4])
 
         si, area = frame_severity(xyxy, cls, w, h, road_top=args.road_top)
         frame_rows.append({"frame": frame_idx, "time_s": round(t, 3), "severity": si,
